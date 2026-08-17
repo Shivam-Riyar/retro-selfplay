@@ -2,3 +2,9 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# ROM dumps: copyrighted, never commit
+*.md5
+*.sha1
+Mortal Kombat II*
+roms/

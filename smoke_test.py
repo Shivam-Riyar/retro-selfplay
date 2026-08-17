@@ -32,6 +32,7 @@ import argparse
 import json
 import time
 
+import numpy as np
 import stable_retro as retro
 from stable_retro.data import Integrations, get_file_path, list_states
 
@@ -83,6 +84,16 @@ def run_env(game, state, players, steps, render=False):
     if state is not None:
         kwargs["state"] = state
     env = retro.make(game=game, **kwargs)
+    if players > 1:
+        # stable-retro returns ONLY player 1's scalar reward by default, even
+        # with players=2 (deliberate: SB3's vec envs can't handle reward
+        # lists). Flip the flag to see every player's reward — Phase 1's key
+        # question is whether they're symmetric. Verified answer for MK II:
+        # they are not. Its scenario.json defines a singular "reward" (a P1
+        # spec), so P2 always gets 0.0; per-player rewards need a "rewards"
+        # array like Pong-Atari2600-v0 ships. Doesn't matter for us: P1's
+        # reward is a zero-sum health differential, so P2's is exactly -r1.
+        env.multi_rewards = True
 
     print(f"\ngame: {game}  players: {players}")
     print(f"observation space: {env.observation_space}")
@@ -92,17 +103,17 @@ def run_env(game, state, players, steps, render=False):
     obs, info = env.reset(seed=0)
     print(f"reset -> obs shape {obs.shape} dtype {obs.dtype}, info: {info}")
 
-    episode_reward = None
+    episode_reward = np.zeros(players)
+    asym_steps = 0   # steps where rewards weren't equal-and-opposite (2P only)
     for i in range(steps):
         obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
-        if episode_reward is None:
-            # Reward is a float for 1 player and an array for 2 — print which,
-            # because Phase 2 code branches on it.
+        r = np.atleast_1d(np.asarray(reward, dtype=float))
+        if i == 0:
             print(f"reward type: {type(reward).__name__}, value at step 0: {reward}")
-            episode_reward = reward
-        else:
-            episode_reward += reward
-        if i < 3 or (i + 1) % 200 == 0:
+        episode_reward += r
+        if players > 1 and r[0] != -r[1]:
+            asym_steps += 1
+        if i < 3 or (i + 1) % 500 == 0 or (players > 1 and r.any()):
             print(f"step {i + 1}: reward={reward} terminated={terminated} "
                   f"truncated={truncated} info={info}")
         if render:
@@ -110,7 +121,11 @@ def run_env(game, state, players, steps, render=False):
         if terminated or truncated:
             print(f"episode ended at step {i + 1}, total reward: {episode_reward}")
             obs, info = env.reset()
-            episode_reward = None
+            episode_reward = np.zeros(players)
+    if players > 1:
+        print(f"\nreward symmetry: {asym_steps} of {steps} steps were NOT "
+              f"equal-and-opposite between P1 and P2 (0 would mean the "
+              f"scenario is symmetric and directly usable for self-play)")
     try:
         env.close()
     except AttributeError:
